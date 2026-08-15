@@ -191,19 +191,28 @@ class SamsungTV extends IPSModuleHelper
 
         $this->EnsureResponsiveConnection();
 
-        $this->SendCommand(self::CMD_STATUS);
-
-        // Nur im eingeschalteten Zustand beantwortet das Display die folgenden
-        // Kommandos; im Standby quittiert es sie mit NAK.
+        // Es ist immer nur ein Kommando gleichzeitig unterwegs. Werden zwei
+        // Anfragen ohne Wartezeit hintereinander geschrieben, landen sie im
+        // selben TCP-Segment und das Display beantwortet nur eine davon – die
+        // andere geht still verloren. Die Abfragen wechseln sich deshalb ab.
+        //
+        // Im Standby gibt es ohnehin nur den Status: alles Weitere quittiert
+        // das Display dann mit NAK.
         if (!$this->GetValue('PowerStatus')) {
+            $this->SendCommand(self::CMD_STATUS);
+            $this->SetBuffer('pollStep', '0');
             return;
         }
 
-        // Höchstens ein weiteres Kommando je Durchgang: drei dicht aufeinander
-        // folgende Anfragen beantwortet das Display nicht zuverlässig, die
-        // dritte Antwort bleibt aus. Die MAC wird nur einmal gebraucht und
-        // bekommt deshalb ihren eigenen Durchgang, danach ist wieder jeder
-        // Durchlauf für die Helligkeit frei.
+        if ((int) $this->GetBuffer('pollStep') !== 1) {
+            $this->SendCommand(self::CMD_STATUS);
+            $this->SetBuffer('pollStep', '1');
+            return;
+        }
+
+        $this->SetBuffer('pollStep', '0');
+
+        // Die MAC wird nur einmal gebraucht und hat deshalb Vorrang, bis sie da ist.
         if ($this->ReadAttributeString('mac') === '') {
             $this->SendCommand(self::CMD_NETWORK, [self::SUB_MAC]);
             return;
