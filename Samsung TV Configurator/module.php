@@ -20,7 +20,6 @@
 class SamsungTVConfigurator extends IPSModule
 {
     private const DEVICE_MODULE_ID = '{CB543CA0-A203-6654-F8B5-3507A157CD68}';
-    private const SOCKET_MODULE_ID = '{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}';
 
     // MDC-Kommandos
     private const CMD_STATUS  = 0x00;   // Power, Lautstärke, Stummschaltung, Quelle
@@ -102,19 +101,37 @@ class SamsungTVConfigurator extends IPSModule
 
         // Schritt 1: paralleler Verbindungstest – trennt die Handvoll offener Ports
         // vom Rest des Subnetzes, ohne auf jede tote Adresse einzeln zu warten.
-        $reachable = $this->FindOpenPorts($hosts, $port);
+        $sockets = $this->FindOpenPorts($hosts, $port);
 
-        // Schritt 2: nur die Treffer werden per MDC befragt.
-        $rows = [];
-        $arp  = $this->ReadArpTable();
-        $step = count($reachable);
+        // Schritt 2: die offenen Verbindungen werden direkt weiterbenutzt. Die
+        // Displays halten nur wenige MDC-Sitzungen gleichzeitig und geben eine
+        // geschlossene erst nach einer Weile wieder frei – ein zweiter Verbindungs-
+        // aufbau je Gerät wäre also spürbar.
+        $rows  = [];
+        $arp   = $this->ReadArpTable();
+        $total = count($sockets);
+        $index = 0;
 
-        foreach (array_values($reachable) as $index => $ip) {
-            $this->ShowProgress(true, (int) (($index / max(1, $step)) * 100), 'Frage ' . $ip . ' ab …');
+        foreach ($sockets as $ip => $socket) {
+            $this->ShowProgress(true, (int) (($index++ / max(1, $total)) * 100), 'Frage ' . $ip . ' ab …');
 
-            $info = $this->QueryDevice($ip, $port);
+            $info = $this->QueryOpenSocket($socket);
+            @fclose($socket);
+
             if ($info === null) {
-                // Antwortet zwar auf dem Port, spricht aber kein MDC.
+                // Port offen, aber keine MDC-Antwort. Typischerweise sitzt dann
+                // schon eine Instanz auf dem Display und belegt die Sitzung.
+                // Nur in dem Fall wird die Zeile trotzdem gezeigt – sonst wäre es
+                // irgendein fremder Dienst auf demselben Port.
+                $mac      = $arp[$ip] ?? '';
+                $existing = $this->FindExistingInstance($ip, $port, $mac);
+                if ($existing === 0) {
+                    continue;
+                }
+
+                $info        = $this->EmptyInfo();
+                $info['mac'] = $mac;
+                $rows[]      = $this->BuildRow($ip, $port, $info, true);
                 continue;
             }
 
@@ -200,6 +217,9 @@ class SamsungTVConfigurator extends IPSModule
     /**
      * Öffnet alle Adressen gleichzeitig und wartet per stream_select darauf,
      * welche den Port annehmen. Blockiert dadurch nur einmal statt je Adresse.
+     *
+     * Liefert die offenen Verbindungen als [IP => Socket]; der Aufrufer fragt
+     * darüber direkt weiter ab und schließt sie danach.
      */
     private function FindOpenPorts(array $hosts, int $port): array
     {
@@ -211,7 +231,7 @@ class SamsungTVConfigurator extends IPSModule
         $done  = 0;
 
         foreach (array_chunk($hosts, $batchSize) as $chunk) {
-            $open = array_merge($open, $this->ConnectBatch($chunk, $port, $timeoutMs));
+            $open += $this->ConnectBatch($chunk, $port, $timeoutMs);
 
             $done += count($chunk);
             $this->ShowProgress(true, (int) (($done / $total) * 100), sprintf('Verbindungstest %d/%d …', $done, $total));
@@ -261,9 +281,11 @@ class SamsungTVConfigurator extends IPSModule
             foreach ($write as $socket) {
                 $key = (int) $socket;
                 if (@stream_socket_get_name($socket, true) !== false) {
-                    $open[] = $pending[$key]['ip'];
+                    // Offen lassen: der Aufrufer stellt darüber die MDC-Abfrage.
+                    $open[$pending[$key]['ip']] = $socket;
+                } else {
+                    @fclose($socket);
                 }
-                @fclose($socket);
                 unset($pending[$key]);
             }
 
@@ -284,24 +306,39 @@ class SamsungTVConfigurator extends IPSModule
     }
 
     /**
-     * Fragt ein Display über eine einzige Verbindung ab. Liefert null, wenn
-     * dort kein gültiges MDC-Gerät antwortet.
+     * Baut selbst eine Verbindung auf und fragt darüber ab. Wird für den
+     * Handeintrag gebraucht; der Suchlauf benutzt QueryOpenSocket().
      */
     private function QueryDevice(string $ip, int $port): ?array
     {
         $connectTimeout = max(100, $this->ReadPropertyInteger('ConnectTimeoutMs')) / 1000;
-        $readTimeoutMs  = max(200, $this->ReadPropertyInteger('ReadTimeoutMs'));
 
         $socket = @stream_socket_client('tcp://' . $ip . ':' . $port, $errno, $errstr, $connectTimeout);
         if ($socket === false) {
             return null;
         }
+
+        $info = $this->QueryOpenSocket($socket);
+        @fclose($socket);
+
+        return $info;
+    }
+
+    /**
+     * Fragt ein Display über eine bereits offene Verbindung ab. Liefert null,
+     * wenn dort kein gültiges MDC-Frame zurückkommt – entweder weil es kein
+     * Samsung-Display ist oder weil dessen MDC-Sitzung schon belegt ist.
+     *
+     * Die Verbindung bleibt offen; das Schließen übernimmt der Aufrufer.
+     */
+    private function QueryOpenSocket($socket): ?array
+    {
+        $readTimeoutMs = max(200, $this->ReadPropertyInteger('ReadTimeoutMs'));
+
         stream_set_blocking($socket, false);
 
         $status = $this->MdcRequest($socket, self::CMD_STATUS, [], $readTimeoutMs);
         if ($status === null || strlen($status) < 4) {
-            // Kein verwertbares MDC-Frame – also kein Samsung-Display.
-            @fclose($socket);
             return null;
         }
 
@@ -332,8 +369,6 @@ class SamsungTVConfigurator extends IPSModule
         if ($network !== null) {
             $info['mac'] = $this->ParseMac($network);
         }
-
-        @fclose($socket);
 
         return $info;
     }
@@ -492,12 +527,22 @@ class SamsungTVConfigurator extends IPSModule
         return is_array($rows) ? $rows : [];
     }
 
-    private function BuildRow(string $ip, int $port, array $info): array
+    private function BuildRow(string $ip, int $port, array $info, bool $busy = false): array
     {
-        $model      = ($info['model'] !== '') ? $info['model'] : 'Samsung Display';
         $instanceID = $this->FindExistingInstance($ip, $port, $info['mac']);
 
-        if (!$info['reachable']) {
+        if ($info['model'] !== '') {
+            $model = $info['model'];
+        } elseif ($instanceID > 0) {
+            // Nichts abfragbar, aber die Instanz kennen wir – deren Name sagt mehr.
+            $model = IPS_GetName($instanceID);
+        } else {
+            $model = 'Samsung Display';
+        }
+
+        if ($busy) {
+            $state = 'Sitzung belegt';
+        } elseif (!$info['reachable']) {
             $state = 'nicht erreichbar';
         } else {
             $state = $info['power'] ? 'An' : 'Standby';
