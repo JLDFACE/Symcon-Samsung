@@ -1,543 +1,545 @@
 <?php
 
-require_once("IPSModuleHelper.php");
+require_once __DIR__ . '/IPSModuleHelper.php';
 
-class SamsungTV extends IPSModuleHelper {
+/**
+ * Samsung Display über die MDC-Schnittstelle (Standard-Port 1515).
+ *
+ * Frame-Aufbau, live gegen eine Samsung QM65C verifiziert:
+ *   Anfrage   AA <cmd> <id> <len> <daten…> <prüfsumme>
+ *   Antwort   AA FF <id> <len> <ack> <cmd> <daten…> <prüfsumme>
+ *   ack       0x41 = ACK, 0x4E = NAK
+ *   prüfsumme Summe aller Bytes ab Index 1 ohne die Prüfsumme selbst, modulo 256
+ */
+class SamsungTV extends IPSModuleHelper
+{
+    private const CMD_STATUS    = 0x00;   // Power, Lautstärke, Stumm, Quelle
+    private const CMD_POWER     = 0x11;
+    private const CMD_VOLUME    = 0x12;
+    private const CMD_SOURCE    = 0x14;
+    private const CMD_NETWORK   = 0x1B;   // Unterkommando 0x81 = MAC
+    private const CMD_BACKLIGHT = 0x25;   // Helligkeit der Hintergrundbeleuchtung, 0–100
 
-    // Überschreibt die interne IPS_Create($id) Funktion
-    public function Create() {
-        // Diese Zeile nicht löschen.
+    private const SUB_MAC = 0x81;
+    private const ACK     = 0x41;
+
+    private const GUID_SEND    = '{79827379-F36E-4ADA-8A95-5F8D1DC92FA9}';
+    private const GUID_RECEIVE = '{018EF6B5-AB94-40C6-AA53-46943E824ACF}';
+    private const GUID_FORWARD = '{DD953407-11D6-4FE6-A863-C509D5C5F8C2}';
+    private const GUID_SOCKET  = '{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}';
+
+    public function Create()
+    {
         parent::Create();
 
-        $this->RequireParent("{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}");
+        $this->RequireParent(self::GUID_SOCKET);
 
-        $this->RegisterPropertyString("Host", "");
-        $this->RegisterPropertyInteger("Port", 1515);
+        $this->RegisterPropertyString('Host', '');
+        $this->RegisterPropertyInteger('Port', 1515);
 
-        $this->RegisterPropertyInteger("CheckOnlineInterval", 2000);
-        $this->RegisterPropertyInteger("QueryStatusInterval", 2000);
-        $this->RegisterPropertyInteger("PingTimeoutMs", 1000);
-        $this->RegisterPropertyInteger("PingFailThreshold", 4);
-        $this->RegisterPropertyInteger("PendingTimeoutMs", 5000);
+        // Zwei Sekunden für beide Abfragen waren für ein Signage-Display sehr
+        // dicht getaktet; die Voreinstellungen sind jetzt ruhiger.
+        $this->RegisterPropertyInteger('CheckOnlineInterval', 10000);
+        $this->RegisterPropertyInteger('QueryStatusInterval', 5000);
+        $this->RegisterPropertyInteger('PingTimeoutMs', 1000);
+        $this->RegisterPropertyInteger('PingFailThreshold', 4);
+        $this->RegisterPropertyInteger('PendingTimeoutMs', 5000);
 
-        $this->CreateVariableProfileInteger("SamsungTVSource", 0x04, 0x69, 1, array(
-            array(
-                "value" => 0x04,
-                "name" => "S-Video"
-            ),
-            array(
-                "value" => 0x08,
-                "name" => "Component"
-            ),
-            array(
-                "value" => 0x0c,
-                "name" => "AV1 (AV)"
-            ),
-            array(
-                "value" => 0x0d,
-                "name" => "AV2"
-            ),
-            array(
-                "value" => 0x0e,
-                "name" => "Ext. (SCART1)"
-            ),
-            array(
-                "value" => 0x18,
-                "name" => "DVI"
-            ),
-            array(
-                "value" => 0x14,
-                "name" => "PC"
-            ),
-            array(
-                "value" => 0x1e,
-                "name" => "BNC"
-            ),
-            array(
-                "value" => 0x1f,
-                "name" => "DVI_VIDEO"
-            ),
-            array(
-                "value" => 0x20,
-                "name" => "Magicinfo"
-            ),
-            array(
-                "value" => 0x21,
-                "name" => "HDMI1"
-            ),
-            array(
-                "value" => 0x22,
-                "name" => "HDMI1_PC"
-            ),
-            array(
-                "value" => 0x23,
-                "name" => "HDMI2"
-            ),
-            array(
-                "value" => 0x24,
-                "name" => "HDMI2_PC"
-            ),
-            array(
-                "value" => 0x25,
-                "name" => "DispalyPort1"
-            ),
-            array(
-                "value" => 0x26,
-                "name" => "DispalyPort2"
-            ),
-            array(
-                "value" => 0x27,
-                "name" => "DispalyPort3"
-            ),
-            array(
-                "value" => 0x31,
-                "name" => "HDMI3"
-            ),
-            array(
-                "value" => 0x32,
-                "name" => "HDMI3_PC"
-            ),
-            array(
-                "value" => 0x33,
-                "name" => "HDMI4"
-            ),
-            array(
-                "value" => 0x34,
-                "name" => "HDMI4_PC"
-            ),
-            array(
-                "value" => 0x35,
-                "name" => "SDI1"
-            ),
-            array(
-                "value" => 0x36,
-                "name" => "SDI2"
-            ),
-            array(
-                "value" => 0x37,
-                "name" => "SDI3"
-            ),
-            array(
-                "value" => 0x28,
-                "name" => "SDI4"
-            ),
-            array(
-                "value" => 0x40,
-                "name" => "TV (DTV)"
-            ),
-            array(
-                "value" => 0x50,
-                "name" => "Plug In Module"
-            ),
-            array(
-                "value" => 0x55,
-                "name" => "HDBaseT"
-            ),
-            array(
-                "value" => 0x56,
-                "name" => "OCM"
-            ),
-            array(
-                "value" => 0x60,
-                "name" => "Media/MagicInfo S"
-            ),
-            array(
-                "value" => 0x61,
-                "name" => "WiDi/Screen Mirroring"
-            ),
-            array(
-                "value" => 0x62,
-                "name" => "Internal/USB"
-            ),
-            array(
-                "value" => 0x63,
-                "name" => "URL Launcher"
-            ),
-            array(
-                "value" => 0x64,
-                "name" => "IWB"
-            ),
-            array(
-                "value" => 0x65,
-                "name" => "Web Browser"
-            ),
-            array(
-                "value" => 0x66,
-                "name" => "Remote Workspace"
-            ),
-            array(
-                "value" => 0x67,
-                "name" => "KIOSK"
-            ),
-            array(
-                "value" => 0x68,
-                "name" => "Multi View"
-            ),
-            array(
-                "value" => 0x69,
-                "name" => "SmartView+"
-            )
-        ));
+        $this->CreateVariableProfileInteger('SamsungTVSource', 0x04, 0x69, 1, [
+            ['value' => 0x04, 'name' => 'S-Video'],
+            ['value' => 0x08, 'name' => 'Component'],
+            ['value' => 0x0C, 'name' => 'AV1'],
+            ['value' => 0x0D, 'name' => 'AV2'],
+            ['value' => 0x0E, 'name' => 'SCART1'],
+            ['value' => 0x14, 'name' => 'PC'],
+            ['value' => 0x18, 'name' => 'DVI'],
+            ['value' => 0x1E, 'name' => 'BNC'],
+            ['value' => 0x1F, 'name' => 'DVI Video'],
+            ['value' => 0x20, 'name' => 'MagicInfo'],
+            ['value' => 0x21, 'name' => 'HDMI 1'],
+            ['value' => 0x22, 'name' => 'HDMI 1 (PC)'],
+            ['value' => 0x23, 'name' => 'HDMI 2'],
+            ['value' => 0x24, 'name' => 'HDMI 2 (PC)'],
+            ['value' => 0x25, 'name' => 'DisplayPort 1'],
+            ['value' => 0x26, 'name' => 'DisplayPort 2'],
+            ['value' => 0x27, 'name' => 'DisplayPort 3'],
+            ['value' => 0x28, 'name' => 'SDI 4'],
+            ['value' => 0x31, 'name' => 'HDMI 3'],
+            ['value' => 0x32, 'name' => 'HDMI 3 (PC)'],
+            ['value' => 0x33, 'name' => 'HDMI 4'],
+            ['value' => 0x34, 'name' => 'HDMI 4 (PC)'],
+            ['value' => 0x35, 'name' => 'SDI 1'],
+            ['value' => 0x36, 'name' => 'SDI 2'],
+            ['value' => 0x37, 'name' => 'SDI 3'],
+            ['value' => 0x40, 'name' => 'TV'],
+            ['value' => 0x50, 'name' => 'Plug-in-Modul'],
+            ['value' => 0x55, 'name' => 'HDBaseT'],
+            ['value' => 0x56, 'name' => 'OCM'],
+            ['value' => 0x60, 'name' => 'MagicInfo S'],
+            ['value' => 0x61, 'name' => 'Screen Mirroring'],
+            ['value' => 0x62, 'name' => 'USB'],
+            ['value' => 0x63, 'name' => 'URL Launcher'],
+            ['value' => 0x64, 'name' => 'IWB'],
+            ['value' => 0x65, 'name' => 'Webbrowser'],
+            ['value' => 0x66, 'name' => 'Remote Workspace'],
+            ['value' => 0x67, 'name' => 'Kiosk'],
+            ['value' => 0x68, 'name' => 'Multi View'],
+            ['value' => 0x69, 'name' => 'SmartView+']
+        ]);
 
-        $this->CreateVariableProfileBoolean("SamsungTVOnlineStatus", array(
-            array(
-                "value" => true,
-                "name" => "Online",
-                "color" => 0xff0000
-            ),
-            array(
-                "value" => false,
-                "name" => "Offline",
-                "color" => 0x00ff00
-            )
-        ), "", "", "Power");
+        // Die Farben waren vertauscht (Online rot, Offline grün). Jetzt neutral
+        // nach FACE-Konvention: kein Grün/Rot, sondern Blau und Grau.
+        $this->CreateVariableProfileBoolean('SamsungTVOnlineStatus', [
+            ['value' => true,  'name' => 'Online',  'color' => 0x3A7BD5],
+            ['value' => false, 'name' => 'Offline', 'color' => 0x9E9E9E]
+        ], '', '', 'Power');
 
-        $this->RegisterVariableBoolean("OnlineStatus", "Status", "SamsungTVOnlineStatus", 0);
-        $this->RegisterVariableBoolean("PowerStatus", "Power", "~Switch", 1);
-        $this->RegisterVariableInteger("Source", "Source", "SamsungTVSource", 2);
-        $this->RegisterVariableInteger("Volume", "Volume", "~Intensity.100", 3);
+        $this->RegisterVariableBoolean('OnlineStatus', 'Status', 'SamsungTVOnlineStatus', 0);
+        $this->RegisterVariableBoolean('PowerStatus', 'Power', '~Switch', 1);
+        $this->RegisterVariableInteger('Source', 'Quelle', 'SamsungTVSource', 2);
+        $this->RegisterVariableInteger('Volume', 'Lautstärke', '~Intensity.100', 3);
+        $this->RegisterVariableInteger('Brightness', 'Helligkeit', '~Intensity.100', 4);
 
-        $this->EnableAction("PowerStatus");
-        $this->EnableAction("Source");
-        $this->EnableAction("Volume");
+        $this->EnableAction('PowerStatus');
+        $this->EnableAction('Source');
+        $this->EnableAction('Volume');
+        $this->EnableAction('Brightness');
 
-        $this->RegisterTimer("CheckOnlineStatus", 2000, "STV_RefreshOnlineStatus(" . $this->InstanceID . ");");
-        $this->RegisterTimer("QueryDeviceStatus", 2000, 'STV_QueryDeviceStatus(' . $this->InstanceID . ');');
+        $this->RegisterTimer('CheckOnlineStatus', 0, 'STV_RefreshOnlineStatus(' . $this->InstanceID . ');');
+        $this->RegisterTimer('QueryDeviceStatus', 0, 'STV_QueryDeviceStatus(' . $this->InstanceID . ');');
 
-        $this->RegisterAttributeString("mac", "00:00:00:00:00:00");
+        $this->RegisterAttributeString('mac', '');
 
-        $this->SetBuffer("pingTimeouts", 0);
-        $this->SetBuffer("pending", json_encode([]));
+        $this->SetBuffer('pingTimeouts', '0');
+        $this->SetBuffer('pending', json_encode([]));
+        $this->SetBuffer('rx', '');
     }
 
-    public function Destroy() {
-        parent::Destroy();
-
-        $this->SetTimerInterval("CheckOnlineStatus", 0);
-        $this->SetTimerInterval("QueryDeviceStatus", 0);
-    }
-
-    // Überschreibt die intere IPS_ApplyChanges($id) Funktion
-    public function ApplyChanges() {
-        // Diese Zeile nicht löschen
+    public function ApplyChanges()
+    {
         parent::ApplyChanges();
 
-        $host = trim($this->ReadPropertyString("Host"));
-        $port = (int) $this->ReadPropertyInteger("Port");
-        if ($port < 1) {
+        $host = trim($this->ReadPropertyString('Host'));
+        $port = $this->ReadPropertyInteger('Port');
+        if ($port < 1 || $port > 65535) {
             $port = 1515;
         }
 
-        $inst = IPS_GetInstance($this->InstanceID);
-        $parentId = isset($inst["ConnectionID"]) ? (int) $inst["ConnectionID"] : 0;
+        $instance = IPS_GetInstance($this->InstanceID);
+        $parentId = isset($instance['ConnectionID']) ? (int) $instance['ConnectionID'] : 0;
 
-        if ($parentId > 0 && IPS_InstanceExists($parentId) && $host !== "") {
-            IPS_SetProperty($parentId, "Host", $host);
-            IPS_SetProperty($parentId, "Port", $port);
+        if ($parentId > 0 && IPS_InstanceExists($parentId) && $host !== '') {
+            IPS_SetProperty($parentId, 'Host', $host);
+            IPS_SetProperty($parentId, 'Port', $port);
             IPS_ApplyChanges($parentId);
         }
 
-        $this->SetTimerInterval("CheckOnlineStatus", $this->ReadPropertyInteger("CheckOnlineInterval"));
-        $this->SetTimerInterval("QueryDeviceStatus", $this->ReadPropertyInteger("QueryStatusInterval"));
+        $this->SetBuffer('rx', '');
+
+        $this->SetTimerInterval('CheckOnlineStatus', $this->ReadPropertyInteger('CheckOnlineInterval'));
+        $this->SetTimerInterval('QueryDeviceStatus', $this->ReadPropertyInteger('QueryStatusInterval'));
     }
 
-    public function RefreshOnlineStatus() {
-        $connectionId = IPS_GetInstance($this->InstanceID)["ConnectionID"];
-        $connectionState = IPS_GetProperty($connectionId, "Open");
+    /**
+     * MAC des Displays, sofern schon einmal ausgelesen. Der Configurator
+     * erkennt darüber ein bereits angelegtes Gerät, auch wenn sich die
+     * IP-Adresse per DHCP geändert hat.
+     */
+    public function GetMACAddress(): string
+    {
+        return $this->ReadAttributeString('mac');
+    }
 
-        $pingTimeouts = (int) $this->GetBuffer("pingTimeouts");
-        $host = IPS_GetProperty($connectionId, "Host");
-        $pingTimeoutMs = $this->ReadPropertyInteger("PingTimeoutMs");
-        $pingFailThreshold = $this->ReadPropertyInteger("PingFailThreshold");
-        if ($pingFailThreshold < 1) {
-            $pingFailThreshold = 1;
+    public function RefreshOnlineStatus()
+    {
+        $connectionId = (int) IPS_GetInstance($this->InstanceID)['ConnectionID'];
+        if ($connectionId === 0) {
+            return;
         }
-        if ($pingTimeoutMs < 1) {
-            $pingTimeoutMs = 1;
-        }
 
-        if (strlen($host) > 0) {
-            $status = Sys_Ping($host, $pingTimeoutMs);
+        $connectionOpen = (bool) IPS_GetProperty($connectionId, 'Open');
+        $host           = (string) IPS_GetProperty($connectionId, 'Host');
 
-            if ($status) {
-                $pingTimeouts = 0;
-            } else {
-                $pingTimeouts++;
-            }
+        $pingTimeoutMs = max(1, $this->ReadPropertyInteger('PingTimeoutMs'));
+        $failThreshold = max(1, $this->ReadPropertyInteger('PingFailThreshold'));
+        $pingTimeouts  = (int) $this->GetBuffer('pingTimeouts');
+
+        if ($host !== '') {
+            $pingTimeouts = Sys_Ping($host, $pingTimeoutMs) ? 0 : $pingTimeouts + 1;
         } else {
-            $pingTimeouts = $pingFailThreshold;
+            $pingTimeouts = $failThreshold;
         }
 
-        if ($pingTimeouts >= $pingFailThreshold && $connectionState) {
-            IPS_SetProperty($connectionId, "Open", false);
+        $offline = ($pingTimeouts >= $failThreshold);
+
+        if ($offline && $connectionOpen) {
+            IPS_SetProperty($connectionId, 'Open', false);
             IPS_ApplyChanges($connectionId);
         }
 
-        $this->SetValue("OnlineStatus", !($pingTimeouts >= $pingFailThreshold));
-        $this->SetBuffer("pingTimeouts", $pingTimeouts);
+        $this->SetValue('OnlineStatus', !$offline);
+        $this->SetBuffer('pingTimeouts', (string) $pingTimeouts);
     }
 
-    public function QueryDeviceStatus() {
-        if (!$this->GetValue("OnlineStatus"))
+    public function QueryDeviceStatus()
+    {
+        if (!$this->GetValue('OnlineStatus')) {
             return;
+        }
 
-        $this->SendCommand(0x00);
+        $this->SendCommand(self::CMD_STATUS);
 
-        if ($this->GetValue("PowerStatus"))
-            $this->SendCommand(0x1b, array(0x81));
+        if ($this->GetValue('PowerStatus')) {
+            // Nur im eingeschalteten Zustand beantwortet das Display diese
+            // Kommandos; im Standby quittiert es sie mit NAK.
+            $this->SendCommand(self::CMD_BACKLIGHT);
+
+            if ($this->ReadAttributeString('mac') === '') {
+                $this->SendCommand(self::CMD_NETWORK, [self::SUB_MAC]);
+            }
+        }
     }
 
-    public function SetInput(int $input) {
-        if (!$this->GetValue("OnlineStatus"))
+    public function SetInput(int $input): bool
+    {
+        return $this->SendCommand(self::CMD_SOURCE, [$input]);
+    }
+
+    public function SetVolume(int $volume): bool
+    {
+        if ($volume < 0 || $volume > 100) {
             return false;
+        }
 
-        return $this->SendCommand(0x14, array($input));
+        return $this->SendCommand(self::CMD_VOLUME, [$volume]);
     }
 
-    public function SetVolume(int $volume) {
-        if (!$this->GetValue("OnlineStatus"))
+    /**
+     * Helligkeit der Hintergrundbeleuchtung, 0–100.
+     *
+     * Bewusst Kommando 0x25 und nicht 0x19: Das Bildschirm-Menü „Brightness"
+     * (0x19) lässt sich auf den geprüften Geräten nur lesen, Schreibversuche
+     * quittiert das Display mit NAK. 0x25 ist les- und schreibbar.
+     */
+    public function SetBrightness(int $brightness): bool
+    {
+        if ($brightness < 0 || $brightness > 100) {
             return false;
+        }
 
-        return $this->SendCommand(0x12, array($volume));
+        return $this->SendCommand(self::CMD_BACKLIGHT, [$brightness]);
     }
 
-    public function SetPower(bool $power) {
-        if (!$this->GetValue("OnlineStatus"))
-            return false;
-
-        return $this->SendCommand(0x11, array($power ? 0x01 : 0x00));
+    public function SetPower(bool $power): bool
+    {
+        return $this->SendCommand(self::CMD_POWER, [$power ? 0x01 : 0x00]);
     }
 
-    public function PowerOn() {
+    public function PowerOn()
+    {
         $this->SetPower(true);
     }
 
-    public function PowerOff() {
+    public function PowerOff()
+    {
         $this->SetPower(false);
     }
 
-    public function SendCommand(int $cmd, array $data = array()) {
-        $connectionId = IPS_GetInstance($this->InstanceID)["ConnectionID"];
-        $connectionState = IPS_GetProperty($connectionId, "Open");
-
-        $state = IPS_GetInstance($connectionId)["InstanceStatus"];
-        if (($state >= 200 || !$this->GetValue("OnlineStatus")) && $connectionState) {
-            IPS_SetProperty($connectionId, "Open", false);
-            IPS_ApplyChanges($connectionId);
-        }
-
-        if (!$this->GetValue("OnlineStatus"))
-            return false;
-
-        if ($state == 104 && !$connectionState) {
-            IPS_SetProperty($connectionId, "Open", true);
-            IPS_ApplyChanges($connectionId);
-        } else if ($state != 102) {
+    public function SendCommand(int $command, array $data = []): bool
+    {
+        $connectionId = (int) IPS_GetInstance($this->InstanceID)['ConnectionID'];
+        if ($connectionId === 0) {
             return false;
         }
 
-        $chksum = $cmd + 0x00 + count($data);
-        $req = "AA" . DecToHex($cmd) . "00" . DecToHex(count($data));
+        $connectionOpen = (bool) IPS_GetProperty($connectionId, 'Open');
+        $state          = (int) IPS_GetInstance($connectionId)['InstanceStatus'];
 
-        foreach ($data as $param) {
-            $chksum += $param;
-            $req .= DecToHex($param);
+        if (($state >= 200 || !$this->GetValue('OnlineStatus')) && $connectionOpen) {
+            IPS_SetProperty($connectionId, 'Open', false);
+            IPS_ApplyChanges($connectionId);
         }
 
-        $chksum = $chksum % 256;
+        if (!$this->GetValue('OnlineStatus')) {
+            return false;
+        }
+
+        if ($state === 104 && !$connectionOpen) {
+            IPS_SetProperty($connectionId, 'Open', true);
+            IPS_ApplyChanges($connectionId);
+        } elseif ($state !== 102) {
+            return false;
+        }
 
         $this->SendDataToParent(json_encode([
-            'DataID' => '{79827379-F36E-4ADA-8A95-5F8D1DC92FA9}',
-            'Buffer' => utf8_encode(pack("H*", $req . DecToHex($chksum)))
+            'DataID' => self::GUID_SEND,
+            'Buffer' => $this->BinaryToTransport($this->BuildFrame($command, $data))
         ]));
 
         return true;
     }
 
-    // Empfangene Daten vom Parent (RX Paket) vom Typ Simpel
-    public function ReceiveData($JSONString) {
+    public function ReceiveData($JSONString)
+    {
         $data = json_decode($JSONString, true);
-//        $data['Buffer'] = utf8_decode($data['Buffer']);
 
-//        IPS_LogMessage("DATA", print_r($data, true));
-
-        switch ($data["DataID"]) {
-            case "{018EF6B5-AB94-40C6-AA53-46943E824ACF}":
-                $this->handleSocketInput($data);
-                break;
+        if (($data['DataID'] ?? '') === self::GUID_RECEIVE) {
+            $this->HandleSocketInput($this->TransportToBinary($data['Buffer']));
         }
     }
 
-    public function ForwardData($JSONString) {
+    public function ForwardData($JSONString)
+    {
         $data = json_decode($JSONString, true);
-        $data['Buffer'] = utf8_decode($data['Buffer']);
 
-        switch ($data["DataID"]) {
-            case "{DD953407-11D6-4FE6-A863-C509D5C5F8C2}":
-                $this->SendCommand($data["Buffer"]);
-                break;
+        if (($data['DataID'] ?? '') === self::GUID_FORWARD) {
+            $this->SendCommand(ord($this->TransportToBinary($data['Buffer'])));
         }
     }
 
-    private function handleSocketInput($data) {
-        //$temp = $this->GetBuffer("incomingData");
-        $dataIn = utf8_decode($data['Buffer']);
-
-        $data["hexBuffer"] = bin2hex(utf8_decode($data['Buffer']));
-        //$data["tempVariable"] = $temp;
-
-        // Im Meldungsfenster zu Debug zwecken ausgeben
-//        $this->LogMessage(print_r($data, true), KL_MESSAGE);
-
-        $msg = substr($data["hexBuffer"], 2, strlen($data["hexBuffer"]) - 4);
-        $cmd = substr($msg, 8, 2);
-        $monitorId = substr($msg, 2, 2);
-        $ack = substr($msg, 6, 2) == "41";
-
-        if (!$ack) {
-            $error = substr($msg, 10, 2);
-            $this->LogMessage("Command " . $cmd . " failed. Error: " . $error, KL_MESSAGE);
-            $this->clearPendingForCommand($cmd);
-            return;
-        }
-
-        $payload = substr($msg, 10);
-
-        switch ($cmd) {
-            case "00":
-                $this->applyDeviceValue("PowerStatus", substr($payload, 0, 2) == "01");
-                $this->applyDeviceValue("Volume", hexdec(substr($payload, 2, 2)));
-                $this->applyDeviceValue("Source", hexdec(substr($payload, 6, 2)));
-
-                break;
-            case "1b":
-                $subcmd = substr($payload, 0, 2);
-
-                switch ($subcmd) {
-                    case "81":
-                        $mac = "";
-
-                        for ($h = 0; $h < 6; $h++) {
-                            $mac .= ":";
-                            for ($i = 0; $i < 2; $i++)
-                                $mac .= chr(intval(hexdec(substr($payload, $h * 4 + $i * 2 + 2, 2))));
-                        }
-
-                        $mac = substr($mac, 1);
-                        $this->WriteAttributeString("mac", $mac);
-
-                        break;
-                }
-                break;
-        }
-
-//        $this->LogMessage(print_r($msg, true), KL_MESSAGE);
-    }
-
-    public function RequestAction($Ident, $Value): bool {
-        if (!$this->GetValue("OnlineStatus")) {
-            $this->LogMessage("Set " . $Ident . " failed: device offline.", KL_MESSAGE);
+    public function RequestAction($Ident, $Value): bool
+    {
+        if (!$this->GetValue('OnlineStatus')) {
+            $this->LogMessage('„' . $Ident . '" nicht gesetzt: Gerät offline.', KL_MESSAGE);
             return false;
         }
 
-        $sent = false;
-
-        if ($Ident == "PowerStatus") {
-            $sent = $this->SetPower($Value);
-        } else if ($Ident == "Source") {
-            $sent = $this->SetInput($Value);
-        } else if ($Ident == "Volume") {
-            if ($Value < 0 || $Value > 100)
+        switch ($Ident) {
+            case 'PowerStatus':
+                $sent = $this->SetPower((bool) $Value);
+                break;
+            case 'Source':
+                $sent = $this->SetInput((int) $Value);
+                break;
+            case 'Volume':
+                $sent = $this->SetVolume((int) $Value);
+                break;
+            case 'Brightness':
+                $sent = $this->SetBrightness((int) $Value);
+                break;
+            default:
                 return false;
-
-            $sent = $this->SetVolume($Value);
         }
 
         if ($sent) {
-            $this->setPendingValue($Ident, $Value);
+            $this->SetPendingValue($Ident, $Value);
         } else {
-            $this->LogMessage("Set " . $Ident . " failed: command not sent.", KL_MESSAGE);
+            $this->LogMessage('„' . $Ident . '" nicht gesetzt: Kommando nicht abgeschickt.', KL_MESSAGE);
         }
 
         return $sent;
     }
 
-    private function getPendingValues(): array {
-        $raw = $this->GetBuffer("pending");
-        if ($raw === "" || $raw === null)
-            return [];
+    private function BuildFrame(int $command, array $data): string
+    {
+        $checksum = $command + count($data);
+        $frame    = sprintf('AA%02X00%02X', $command, count($data));
 
-        $pending = json_decode($raw, true);
-        if (!is_array($pending))
-            return [];
+        foreach ($data as $byte) {
+            $checksum += $byte;
+            $frame    .= sprintf('%02X', $byte);
+        }
 
-        return $pending;
+        return pack('H*', $frame . sprintf('%02X', $checksum % 256));
     }
 
-    private function savePendingValues(array $pending): void {
-        $this->SetBuffer("pending", json_encode($pending));
+    /**
+     * Nimmt eingehende Bytes auf und arbeitet alle vollständigen Frames ab.
+     *
+     * Der Socket liefert nicht garantiert genau ein Frame je Aufruf: Antworten
+     * auf mehrere Kommandos können zusammen ankommen oder ein Frame kann geteilt
+     * werden. Deshalb wird zwischengepuffert statt direkt geparst.
+     */
+    private function HandleSocketInput(string $incoming): void
+    {
+        $buffer = $this->GetBuffer('rx') . $incoming;
+
+        while (true) {
+            // Auf den Rahmenbeginn aufsetzen und Müll davor verwerfen.
+            $start = strpos($buffer, "\xAA");
+            if ($start === false) {
+                $buffer = '';
+                break;
+            }
+            if ($start > 0) {
+                $buffer = substr($buffer, $start);
+            }
+
+            if (strlen($buffer) < 5) {
+                break;
+            }
+
+            $length = ord($buffer[3]);
+            $total  = 5 + $length;
+            if (strlen($buffer) < $total) {
+                break;
+            }
+
+            $frame  = substr($buffer, 0, $total);
+            $buffer = substr($buffer, $total);
+
+            $this->HandleFrame($frame, $length);
+        }
+
+        // Notbremse gegen einen mitwachsenden Puffer bei Dauermüll.
+        if (strlen($buffer) > 4096) {
+            $buffer = '';
+        }
+
+        $this->SetBuffer('rx', $buffer);
     }
 
-    private function setPendingValue(string $ident, $value): void {
-        $pending = $this->getPendingValues();
-        $pending[$ident] = [
-            "value" => $value,
-            "since" => microtime(true)
+    private function HandleFrame(string $frame, int $length): void
+    {
+        if (ord($frame[1]) !== 0xFF) {
+            return;
+        }
+
+        $checksum = 0;
+        for ($i = 1; $i <= $length + 2; $i++) {
+            $checksum += ord($frame[$i]);
+        }
+        if (($checksum % 256) !== ord($frame[$length + 4])) {
+            $this->SendDebug('MDC', 'Prüfsumme falsch: ' . strtoupper(bin2hex($frame)), 0);
+            return;
+        }
+
+        $command = ord($frame[5]);
+        $payload = substr($frame, 6, $length - 2);
+
+        if (ord($frame[4]) !== self::ACK) {
+            $this->SendDebug('MDC', sprintf('Kommando 0x%02X abgelehnt (NAK)', $command), 0);
+            $this->ClearPendingForCommand($command);
+            return;
+        }
+
+        switch ($command) {
+            case self::CMD_STATUS:
+                if (strlen($payload) < 4) {
+                    break;
+                }
+                $this->ApplyDeviceValue('PowerStatus', ord($payload[0]) === 0x01);
+                $this->ApplyDeviceValue('Volume', ord($payload[1]));
+                $this->ApplyDeviceValue('Source', ord($payload[3]));
+                break;
+
+            case self::CMD_BACKLIGHT:
+                if (strlen($payload) >= 1) {
+                    $this->ApplyDeviceValue('Brightness', ord($payload[0]));
+                }
+                break;
+
+            case self::CMD_NETWORK:
+                $mac = $this->ParseMac($payload);
+                if ($mac !== '') {
+                    $this->WriteAttributeString('mac', $mac);
+                }
+                break;
+        }
+    }
+
+    /**
+     * Das Display liefert die MAC als ASCII-Hex hinter dem Unterkommando 0x81,
+     * also etwa "1caf4a997c28" – nicht als sechs Rohbytes.
+     */
+    private function ParseMac(string $payload): string
+    {
+        if (strlen($payload) < 13 || ord($payload[0]) !== self::SUB_MAC) {
+            return '';
+        }
+
+        $hex = strtolower(substr($payload, 1, 12));
+        if (!ctype_xdigit($hex)) {
+            return '';
+        }
+
+        return implode(':', str_split($hex, 2));
+    }
+
+    private function GetPendingValues(): array
+    {
+        $pending = json_decode((string) $this->GetBuffer('pending'), true);
+
+        return is_array($pending) ? $pending : [];
+    }
+
+    private function SavePendingValues(array $pending): void
+    {
+        $this->SetBuffer('pending', json_encode($pending));
+    }
+
+    private function SetPendingValue(string $ident, $value): void
+    {
+        $pending          = $this->GetPendingValues();
+        $pending[$ident]  = ['value' => $value, 'since' => microtime(true)];
+        $this->SavePendingValues($pending);
+    }
+
+    private function ClearPendingForCommand(int $command): void
+    {
+        $map = [
+            self::CMD_POWER     => 'PowerStatus',
+            self::CMD_VOLUME    => 'Volume',
+            self::CMD_SOURCE    => 'Source',
+            self::CMD_BACKLIGHT => 'Brightness'
         ];
-        $this->savePendingValues($pending);
-    }
 
-    private function clearPendingValue(string $ident): void {
-        $pending = $this->getPendingValues();
-        if (array_key_exists($ident, $pending)) {
-            unset($pending[$ident]);
-            $this->savePendingValues($pending);
+        if (!isset($map[$command])) {
+            return;
+        }
+
+        $pending = $this->GetPendingValues();
+        if (array_key_exists($map[$command], $pending)) {
+            unset($pending[$map[$command]]);
+            $this->SavePendingValues($pending);
         }
     }
 
-    private function clearPendingForCommand(string $cmd): void {
-        switch (strtoupper($cmd)) {
-            case "11":
-                $this->clearPendingValue("PowerStatus");
-                break;
-            case "12":
-                $this->clearPendingValue("Volume");
-                break;
-            case "14":
-                $this->clearPendingValue("Source");
-                break;
-        }
-    }
+    /**
+     * Übernimmt einen vom Gerät gemeldeten Wert. Steht für den Ident noch ein
+     * selbst gesetzter Wert aus, wird gewartet, bis das Gerät ihn bestätigt –
+     * sonst würde die Variable kurz auf den alten Stand zurückspringen.
+     */
+    private function ApplyDeviceValue(string $ident, $value): void
+    {
+        $pending = $this->GetPendingValues();
 
-    private function applyDeviceValue(string $ident, $value): void {
-        $pending = $this->getPendingValues();
         if (!array_key_exists($ident, $pending)) {
             $this->SetValue($ident, $value);
             return;
         }
 
-        $pendingEntry = $pending[$ident];
-        if ($value === $pendingEntry["value"]) {
+        if ($value === $pending[$ident]['value']) {
             $this->SetValue($ident, $value);
             unset($pending[$ident]);
-            $this->savePendingValues($pending);
+            $this->SavePendingValues($pending);
             return;
         }
 
-        $timeoutMs = $this->ReadPropertyInteger("PendingTimeoutMs");
-        $elapsedMs = (microtime(true) - ($pendingEntry["since"] ?? 0)) * 1000;
-        if ($elapsedMs >= $timeoutMs) {
+        $elapsedMs = (microtime(true) - ($pending[$ident]['since'] ?? 0)) * 1000;
+        if ($elapsedMs >= $this->ReadPropertyInteger('PendingTimeoutMs')) {
             $this->SetValue($ident, $value);
             unset($pending[$ident]);
-            $this->savePendingValues($pending);
+            $this->SavePendingValues($pending);
             $this->LogMessage(
-                "Set " . $ident . " failed: device did not confirm value " . $pendingEntry["value"] . ".",
+                '„' . $ident . '" nicht übernommen: Gerät hat den Wert nicht bestätigt.',
                 KL_MESSAGE
             );
         }
     }
-}
 
-function DecToHex($dec) {
-    return str_pad(strtoupper(dechex($dec)), 2, "0", STR_PAD_LEFT);
+    /**
+     * Binärdaten für den Transport im JSON-Puffer der Symcon-Datenflüsse.
+     * utf8_encode()/utf8_decode() sind seit PHP 8.2 abgekündigt, liefern aber
+     * exakt dasselbe wie diese beiden Umwandlungen.
+     */
+    private function BinaryToTransport(string $binary): string
+    {
+        return mb_convert_encoding($binary, 'UTF-8', 'ISO-8859-1');
+    }
+
+    private function TransportToBinary(string $transport): string
+    {
+        return mb_convert_encoding($transport, 'ISO-8859-1', 'UTF-8');
+    }
 }

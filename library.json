@@ -1,12 +1,12 @@
 {
-  "id" : "{4568105D-4EC3-AF35-61C3-8103EC9FEAAB}",
-  "author" : "FACE GmbH",
-  "name" : "Symcon-Samsung",
-  "url" : "https://github.com/JLDFACE/Symcon-Samsung",
-  "compatibility" : {
-    "version" : "6.0"
+  "id": "{4568105D-4EC3-AF35-61C3-8103EC9FEAAB}",
+  "author": "FACE GmbH",
+  "name": "Samsung Display (MDC)",
+  "url": "https://github.com/JLDFACE/Symcon-Samsung",
+  "compatibility": {
+    "version": "6.0"
   },
-  "version" : "1.0",
-  "build" : 0,
-  "date" : 1712497876
+  "version": "1.1",
+  "build": 110,
+  "date": 20260815
 }

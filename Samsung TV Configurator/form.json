@@ -1,20 +1,209 @@
 {
   "elements": [
-    { "type": "ValidationTextBox", "name": "ScanSubnet", "caption": "Scan-Subnet (CIDR)" },
-    { "type": "NumberSpinner", "name": "Port", "caption": "Port", "minimum": 1, "maximum": 65535 },
-    { "type": "ValidationTextBox", "name": "ManualIP", "caption": "Manuelle IP" },
-    { "type": "NumberSpinner", "name": "ManualPort", "caption": "Manueller Port", "minimum": 1, "maximum": 65535 }
+    {
+      "type": "ExpansionPanel",
+      "caption": "Suchbereich",
+      "expanded": true,
+      "items": [
+        {
+          "type": "Label",
+          "name": "SubnetHint",
+          "caption": ""
+        },
+        {
+          "type": "RowLayout",
+          "items": [
+            {
+              "type": "ValidationTextBox",
+              "name": "ScanSubnet",
+              "caption": "Subnetz (CIDR)",
+              "width": "220px",
+              "validate": "^$|^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)/([89]|[12]\\d|3[0-2])$"
+            },
+            {
+              "type": "NumberSpinner",
+              "name": "Port",
+              "caption": "MDC-Port",
+              "minimum": 1,
+              "maximum": 65535,
+              "width": "140px"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "ExpansionPanel",
+      "caption": "Display von Hand eintragen",
+      "expanded": false,
+      "items": [
+        {
+          "type": "Label",
+          "caption": "Für Displays in einem anderen Netz oder solche, die gerade nicht am Strom hängen."
+        },
+        {
+          "type": "RowLayout",
+          "items": [
+            {
+              "type": "ValidationTextBox",
+              "name": "ManualIP",
+              "caption": "IP-Adresse",
+              "width": "220px",
+              "validate": "^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$"
+            },
+            {
+              "type": "NumberSpinner",
+              "name": "ManualPort",
+              "caption": "Port",
+              "minimum": 1,
+              "maximum": 65535,
+              "width": "140px"
+            },
+            {
+              "type": "Button",
+              "caption": "Eintragen",
+              "onClick": "STV_AddManual($id);"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "ExpansionPanel",
+      "caption": "Erweitert",
+      "expanded": false,
+      "items": [
+        {
+          "type": "Label",
+          "caption": "Nur anfassen, wenn Displays übersehen werden oder der Scan zu lange dauert."
+        },
+        {
+          "type": "RowLayout",
+          "items": [
+            {
+              "type": "NumberSpinner",
+              "name": "ConnectTimeoutMs",
+              "caption": "Verbindungs-Timeout",
+              "suffix": "ms",
+              "minimum": 100,
+              "maximum": 10000,
+              "width": "180px"
+            },
+            {
+              "type": "NumberSpinner",
+              "name": "ReadTimeoutMs",
+              "caption": "Antwort-Timeout",
+              "suffix": "ms",
+              "minimum": 200,
+              "maximum": 10000,
+              "width": "180px"
+            }
+          ]
+        },
+        {
+          "type": "RowLayout",
+          "items": [
+            {
+              "type": "NumberSpinner",
+              "name": "BatchSize",
+              "caption": "Adressen gleichzeitig",
+              "minimum": 16,
+              "maximum": 512,
+              "width": "180px"
+            },
+            {
+              "type": "NumberSpinner",
+              "name": "MaxHosts",
+              "caption": "Adressen maximal",
+              "minimum": 1,
+              "maximum": 8192,
+              "width": "180px"
+            }
+          ]
+        }
+      ]
+    }
   ],
   "actions": [
-    { "type": "Button", "caption": "Scan starten", "onClick": "STV_Scan($id);" },
-    { "type": "Button", "caption": "Manuell hinzufuegen", "onClick": "STV_AddManual($id);" },
+    {
+      "type": "RowLayout",
+      "items": [
+        {
+          "type": "Button",
+          "caption": "Netzwerk durchsuchen",
+          "onClick": "STV_Scan($id);"
+        },
+        {
+          "type": "Button",
+          "caption": "Liste leeren",
+          "onClick": "STV_ClearList($id);"
+        },
+        {
+          "type": "ProgressBar",
+          "name": "ScanProgress",
+          "caption": "",
+          "current": 0,
+          "minimum": 0,
+          "maximum": 100,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "type": "Label",
+      "name": "ScanStatus",
+      "caption": "Noch nicht gesucht."
+    },
     {
       "type": "Configurator",
       "name": "Devices",
-      "caption": "Gefundene Geraete",
+      "caption": "Displays",
+      "rowCount": 12,
+      "sort": {
+        "column": "model",
+        "direction": "ascending"
+      },
       "columns": [
-        { "label": "IP", "name": "address", "width": "140px" },
-        { "label": "Info", "name": "info", "width": "120px" }
+        {
+          "caption": "Modell",
+          "name": "model",
+          "width": "auto"
+        },
+        {
+          "caption": "IP-Adresse",
+          "name": "address",
+          "width": "140px"
+        },
+        {
+          "caption": "Zustand",
+          "name": "state",
+          "width": "130px"
+        },
+        {
+          "caption": "Quelle",
+          "name": "source",
+          "width": "150px"
+        },
+        {
+          "caption": "MAC",
+          "name": "mac",
+          "width": "160px"
+        },
+        {
+          "caption": "Seriennummer",
+          "name": "serial",
+          "width": "170px"
+        },
+        {
+          "caption": "Firmware",
+          "name": "firmware",
+          "width": "170px"
+        },
+        {
+          "caption": "Port",
+          "name": "port",
+          "width": "80px"
+        }
       ],
       "values": []
     }
