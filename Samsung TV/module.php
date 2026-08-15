@@ -189,15 +189,23 @@ class SamsungTV extends IPSModuleHelper
 
         $this->SendCommand(self::CMD_STATUS);
 
-        if ($this->GetValue('PowerStatus')) {
-            // Nur im eingeschalteten Zustand beantwortet das Display diese
-            // Kommandos; im Standby quittiert es sie mit NAK.
-            $this->SendCommand(self::CMD_BACKLIGHT);
-
-            if ($this->ReadAttributeString('mac') === '') {
-                $this->SendCommand(self::CMD_NETWORK, [self::SUB_MAC]);
-            }
+        // Nur im eingeschalteten Zustand beantwortet das Display die folgenden
+        // Kommandos; im Standby quittiert es sie mit NAK.
+        if (!$this->GetValue('PowerStatus')) {
+            return;
         }
+
+        // Höchstens ein weiteres Kommando je Durchgang: drei dicht aufeinander
+        // folgende Anfragen beantwortet das Display nicht zuverlässig, die
+        // dritte Antwort bleibt aus. Die MAC wird nur einmal gebraucht und
+        // bekommt deshalb ihren eigenen Durchgang, danach ist wieder jeder
+        // Durchlauf für die Helligkeit frei.
+        if ($this->ReadAttributeString('mac') === '') {
+            $this->SendCommand(self::CMD_NETWORK, [self::SUB_MAC]);
+            return;
+        }
+
+        $this->SendCommand(self::CMD_BACKLIGHT);
     }
 
     public function SetInput(int $input): bool
