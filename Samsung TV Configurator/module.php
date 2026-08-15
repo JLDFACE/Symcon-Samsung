@@ -153,7 +153,7 @@ class SamsungTVConfigurator extends IPSModule
             '%d Display%s gefunden (%d offene Ports geprüft, %.1f s).',
             count($rows),
             count($rows) === 1 ? '' : 's',
-            count($reachable),
+            $total,
             microtime(true) - $started
         ));
 
