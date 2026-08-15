@@ -395,8 +395,10 @@ class SamsungTV extends IPSModuleHelper
             return;
         }
 
+        // Gesamtlänge ist 5 + $length, die Prüfsumme steht an Index 4 + $length
+        // und deckt alle Bytes ab Index 1 bis einschließlich 3 + $length ab.
         $checksum = 0;
-        for ($i = 1; $i <= $length + 2; $i++) {
+        for ($i = 1; $i <= $length + 3; $i++) {
             $checksum += ord($frame[$i]);
         }
         if (($checksum % 256) !== ord($frame[$length + 4])) {
