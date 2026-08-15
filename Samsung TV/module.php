@@ -113,6 +113,7 @@ class SamsungTV extends IPSModuleHelper
         $this->SetBuffer('pingTimeouts', '0');
         $this->SetBuffer('pending', json_encode([]));
         $this->SetBuffer('rx', '');
+        $this->SetBuffer('lastResponse', '0');
     }
 
     public function ApplyChanges()
@@ -135,6 +136,7 @@ class SamsungTV extends IPSModuleHelper
         }
 
         $this->SetBuffer('rx', '');
+        $this->SetBuffer('lastResponse', (string) microtime(true));
 
         $this->SetTimerInterval('CheckOnlineStatus', $this->ReadPropertyInteger('CheckOnlineInterval'));
         $this->SetTimerInterval('QueryDeviceStatus', $this->ReadPropertyInteger('QueryStatusInterval'));
@@ -187,6 +189,8 @@ class SamsungTV extends IPSModuleHelper
             return;
         }
 
+        $this->EnsureResponsiveConnection();
+
         $this->SendCommand(self::CMD_STATUS);
 
         // Nur im eingeschalteten Zustand beantwortet das Display die folgenden
@@ -206,6 +210,43 @@ class SamsungTV extends IPSModuleHelper
         }
 
         $this->SendCommand(self::CMD_BACKLIGHT);
+    }
+
+    /**
+     * Die Displays bedienen eine einmal aufgebaute Sitzung nicht unbegrenzt:
+     * die TCP-Verbindung bleibt bestehen und gilt als offen, es kommen aber
+     * keine Antworten mehr. Eine frische Verbindung antwortet dann sofort
+     * wieder. Bleiben mehrere Durchgänge stumm, wird sie deshalb erneuert.
+     */
+    private function EnsureResponsiveConnection(): void
+    {
+        $lastResponse = (float) $this->GetBuffer('lastResponse');
+        if ($lastResponse <= 0) {
+            return;
+        }
+
+        $interval = max(1000, $this->ReadPropertyInteger('QueryStatusInterval'));
+        $silentMs = (microtime(true) - $lastResponse) * 1000;
+        if ($silentMs < $interval * 3) {
+            return;
+        }
+
+        $connectionId = (int) IPS_GetInstance($this->InstanceID)['ConnectionID'];
+        if ($connectionId === 0 || !IPS_GetProperty($connectionId, 'Open')) {
+            return;
+        }
+
+        $this->LogMessage(
+            'Seit ' . round($silentMs / 1000) . ' s keine Antwort – Verbindung wird neu aufgebaut.',
+            KL_MESSAGE
+        );
+
+        IPS_SetProperty($connectionId, 'Open', false);
+        IPS_ApplyChanges($connectionId);
+
+        $this->SetBuffer('rx', '');
+        // Karenz, damit nicht schon der nächste Durchgang wieder abbricht.
+        $this->SetBuffer('lastResponse', (string) microtime(true));
     }
 
     public function SetInput(int $input): bool
@@ -360,6 +401,10 @@ class SamsungTV extends IPSModuleHelper
      */
     private function HandleSocketInput(string $incoming): void
     {
+        if ($incoming !== '') {
+            $this->SetBuffer('lastResponse', (string) microtime(true));
+        }
+
         $buffer = $this->GetBuffer('rx') . $incoming;
 
         while (true) {
