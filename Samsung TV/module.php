@@ -316,6 +316,20 @@ class SamsungTV extends IPSModuleHelper
         if ($state === 104 && !$connectionOpen) {
             IPS_SetProperty($connectionId, 'Open', true);
             IPS_ApplyChanges($connectionId);
+
+            // Der Verbindungsaufbau läuft asynchron. Ohne dieses kurze Warten
+            // ginge das erste Kommando nach dem Öffnen still verloren – genau
+            // das passierte nach jedem Neuaufbau der Sitzung.
+            for ($i = 0; $i < 20; $i++) {
+                if ((int) IPS_GetInstance($connectionId)['InstanceStatus'] === 102) {
+                    break;
+                }
+                IPS_Sleep(50);
+            }
+
+            if ((int) IPS_GetInstance($connectionId)['InstanceStatus'] !== 102) {
+                return false;
+            }
         } elseif ($state !== 102) {
             return false;
         }
