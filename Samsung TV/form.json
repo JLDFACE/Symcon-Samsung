@@ -81,13 +81,31 @@
           ]
         },
         {
-          "type": "NumberSpinner",
-          "name": "PendingTimeoutMs",
-          "caption": "Wartezeit auf Bestätigung eines gesetzten Werts",
-          "suffix": "ms",
-          "minimum": 1000,
-          "maximum": 30000,
-          "width": "420px"
+          "type": "Label",
+          "caption": "Nach dem Setzen eines Werts wird kurzzeitig schneller abgefragt, damit die Bestätigung zügig da ist."
+        },
+        {
+          "type": "RowLayout",
+          "items": [
+            {
+              "type": "NumberSpinner",
+              "name": "QueryStatusFastInterval",
+              "caption": "Takt bis zur Bestätigung",
+              "suffix": "ms",
+              "minimum": 500,
+              "maximum": 10000,
+              "width": "200px"
+            },
+            {
+              "type": "NumberSpinner",
+              "name": "PendingTimeoutMs",
+              "caption": "Wartezeit auf Bestätigung",
+              "suffix": "ms",
+              "minimum": 1000,
+              "maximum": 30000,
+              "width": "200px"
+            }
+          ]
         }
       ]
     }

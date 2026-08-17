@@ -41,6 +41,9 @@ class SamsungTV extends IPSModuleHelper
         // dicht getaktet; die Voreinstellungen sind jetzt ruhiger.
         $this->RegisterPropertyInteger('CheckOnlineInterval', 10000);
         $this->RegisterPropertyInteger('QueryStatusInterval', 5000);
+        // Solange ein selbst gesetzter Wert noch nicht bestätigt ist, wird in
+        // diesem kürzeren Takt abgefragt, damit die Bestätigung schnell da ist.
+        $this->RegisterPropertyInteger('QueryStatusFastInterval', 1000);
         $this->RegisterPropertyInteger('PingTimeoutMs', 1000);
         $this->RegisterPropertyInteger('PingFailThreshold', 4);
         $this->RegisterPropertyInteger('PendingTimeoutMs', 5000);
@@ -138,8 +141,12 @@ class SamsungTV extends IPSModuleHelper
         $this->SetBuffer('rx', '');
         $this->SetBuffer('lastResponse', (string) microtime(true));
 
+        // Offene Sollwerte aus einer früheren Sitzung sind nach einem Neustart
+        // wertlos – sie würden nur die Anzeige blockieren.
+        $this->SavePendingValues([]);
+
         $this->SetTimerInterval('CheckOnlineStatus', $this->ReadPropertyInteger('CheckOnlineInterval'));
-        $this->SetTimerInterval('QueryDeviceStatus', $this->ReadPropertyInteger('QueryStatusInterval'));
+        $this->UpdatePollSpeed();
     }
 
     /**
@@ -196,6 +203,15 @@ class SamsungTV extends IPSModuleHelper
         // selben TCP-Segment und das Display beantwortet nur eine davon – die
         // andere geht still verloren. Die Abfragen wechseln sich deshalb ab.
         //
+        // Steht ein selbst gesetzter Wert noch offen, wird gezielt das Kommando
+        // abgefragt, das ihn bestätigt. Im Wechseltakt könnte die Bestätigung
+        // sonst einen Durchgang länger dauern als nötig.
+        $confirm = $this->PendingConfirmCommand();
+        if ($confirm !== 0) {
+            $this->SendCommand($confirm);
+            return;
+        }
+
         // Im Standby gibt es ohnehin nur den Status: alles Weitere quittiert
         // das Display dann mit NAK.
         if (!$this->GetValue('PowerStatus')) {
@@ -378,28 +394,39 @@ class SamsungTV extends IPSModuleHelper
 
         switch ($Ident) {
             case 'PowerStatus':
-                $sent = $this->SetPower((bool) $Value);
+                $Value = (bool) $Value;
+                $sent  = $this->SetPower($Value);
                 break;
             case 'Source':
-                $sent = $this->SetInput((int) $Value);
+                $Value = (int) $Value;
+                $sent  = $this->SetInput($Value);
                 break;
             case 'Volume':
-                $sent = $this->SetVolume((int) $Value);
+                $Value = (int) $Value;
+                $sent  = $this->SetVolume($Value);
                 break;
             case 'Brightness':
-                $sent = $this->SetBrightness((int) $Value);
+                $Value = (int) $Value;
+                $sent  = $this->SetBrightness($Value);
                 break;
             default:
                 return false;
         }
 
-        if ($sent) {
-            $this->SetPendingValue($Ident, $Value);
-        } else {
+        if (!$sent) {
+            // Bewusst ohne SetValue: sonst stünde in der Visu und in gekoppelten
+            // Automationen ein Zustand, den das Gerät nie erhalten hat.
             $this->LogMessage('„' . $Ident . '" nicht gesetzt: Kommando nicht abgeschickt.', KL_MESSAGE);
+            return false;
         }
 
-        return $sent;
+        // Sollwert sofort anzeigen. Ohne das springt die Bedienoberfläche auf den
+        // alten Wert zurück und erst der nächste Poll zieht sie wieder nach –
+        // genau dieses Flattern soll nicht passieren.
+        $this->SetPendingValue($Ident, $Value, $this->GetValue($Ident));
+        $this->SetValue($Ident, $Value);
+
+        return true;
     }
 
     private function BuildFrame(int $command, array $data): string
@@ -544,15 +571,69 @@ class SamsungTV extends IPSModuleHelper
     private function SavePendingValues(array $pending): void
     {
         $this->SetBuffer('pending', json_encode($pending));
+        $this->UpdatePollSpeed();
     }
 
-    private function SetPendingValue(string $ident, $value): void
+    private function SetPendingValue(string $ident, $value, $previous = null): void
     {
-        $pending          = $this->GetPendingValues();
-        $pending[$ident]  = ['value' => $value, 'since' => microtime(true)];
+        $pending         = $this->GetPendingValues();
+        $pending[$ident] = [
+            'value'    => $value,
+            'previous' => $previous,
+            'since'    => microtime(true)
+        ];
         $this->SavePendingValues($pending);
     }
 
+    /**
+     * Kommando, das einen offenen Sollwert bestätigen kann – 0, wenn keiner
+     * aussteht. Stehen beide Arten offen, wechseln sie sich ab.
+     */
+    private function PendingConfirmCommand(): int
+    {
+        $pending = $this->GetPendingValues();
+        if ($pending === []) {
+            return 0;
+        }
+
+        $viaStatus    = array_intersect(['PowerStatus', 'Source', 'Volume'], array_keys($pending)) !== [];
+        $viaBacklight = array_key_exists('Brightness', $pending);
+
+        if ($viaStatus && $viaBacklight) {
+            $step = (int) $this->GetBuffer('confirmStep');
+            $this->SetBuffer('confirmStep', $step === 1 ? '0' : '1');
+
+            return ($step === 1) ? self::CMD_BACKLIGHT : self::CMD_STATUS;
+        }
+
+        return $viaStatus ? self::CMD_STATUS : self::CMD_BACKLIGHT;
+    }
+
+    /**
+     * Solange ein Sollwert aussteht, wird schneller abgefragt; danach wieder im
+     * normalen Takt. Das hält das Nachziehen kurz, ohne das Display dauerhaft
+     * mit Anfragen zu belegen.
+     */
+    private function UpdatePollSpeed(): void
+    {
+        $normal = max(500, $this->ReadPropertyInteger('QueryStatusInterval'));
+        $fast   = max(500, $this->ReadPropertyInteger('QueryStatusFastInterval'));
+
+        $target = ($this->GetPendingValues() === []) ? $normal : min($fast, $normal);
+
+        if ((int) $this->GetBuffer('pollInterval') === $target) {
+            return;
+        }
+
+        $this->SetTimerInterval('QueryDeviceStatus', $target);
+        $this->SetBuffer('pollInterval', (string) $target);
+    }
+
+    /**
+     * Das Gerät hat das Kommando abgelehnt (NAK). Der Sollwert wird verworfen
+     * und die Variable auf den Stand von vorher zurückgesetzt – der abgelehnte
+     * Wert darf nicht stehen bleiben.
+     */
     private function ClearPendingForCommand(int $command): void
     {
         $map = [
@@ -566,17 +647,36 @@ class SamsungTV extends IPSModuleHelper
             return;
         }
 
+        $ident   = $map[$command];
         $pending = $this->GetPendingValues();
-        if (array_key_exists($map[$command], $pending)) {
-            unset($pending[$map[$command]]);
-            $this->SavePendingValues($pending);
+
+        if (!array_key_exists($ident, $pending)) {
+            return;
+        }
+
+        $previous = $pending[$ident]['previous'] ?? null;
+
+        unset($pending[$ident]);
+        $this->SavePendingValues($pending);
+
+        if ($previous !== null) {
+            $this->SetValue($ident, $previous);
+            $this->LogMessage('„' . $ident . '" vom Gerät abgelehnt – alter Wert wiederhergestellt.', KL_MESSAGE);
         }
     }
 
     /**
-     * Übernimmt einen vom Gerät gemeldeten Wert. Steht für den Ident noch ein
-     * selbst gesetzter Wert aus, wird gewartet, bis das Gerät ihn bestätigt –
-     * sonst würde die Variable kurz auf den alten Stand zurückspringen.
+     * Übernimmt einen vom Gerät gemeldeten Wert.
+     *
+     * Steht für den Ident noch ein selbst gesetzter Sollwert aus, bleibt die
+     * Variable auf diesem Sollwert stehen, bis das Gerät ihn bestätigt. Sonst
+     * würde die Anzeige zwischen altem und neuem Wert hin und her springen.
+     *
+     * Drei Wege führen aus dem Wartezustand heraus:
+     *  - das Gerät meldet den Sollwert  → übernehmen, Sollwert erledigt
+     *  - das Gerät meldet einen dritten Wert (jemand hat an der Fernbedienung
+     *    oder am Gerät gedreht) → sofort dessen Wert übernehmen
+     *  - die Wartezeit läuft ab → der tatsächliche Wert gewinnt
      */
     private function ApplyDeviceValue(string $ident, $value): void
     {
@@ -587,14 +687,29 @@ class SamsungTV extends IPSModuleHelper
             return;
         }
 
-        if ($value === $pending[$ident]['value']) {
+        $entry = $pending[$ident];
+
+        if ($value === $entry['value']) {
             $this->SetValue($ident, $value);
             unset($pending[$ident]);
             $this->SavePendingValues($pending);
             return;
         }
 
-        $elapsedMs = (microtime(true) - ($pending[$ident]['since'] ?? 0)) * 1000;
+        $elapsedMs = (microtime(true) - ($entry['since'] ?? 0)) * 1000;
+
+        // Weder der Sollwert noch der Stand von vorher: dann wurde direkt am
+        // Gerät bedient und dessen Wert hat Vorrang. Die erste Sekunde bleibt
+        // ausgenommen, weil das Display beim Umschalten kurz Zwischenwerte
+        // melden kann.
+        if ($elapsedMs >= 1500 && ($entry['previous'] ?? null) !== null
+            && $value !== $entry['previous']) {
+            $this->SetValue($ident, $value);
+            unset($pending[$ident]);
+            $this->SavePendingValues($pending);
+            return;
+        }
+
         if ($elapsedMs >= $this->ReadPropertyInteger('PendingTimeoutMs')) {
             $this->SetValue($ident, $value);
             unset($pending[$ident]);
