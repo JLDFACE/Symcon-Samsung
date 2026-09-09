@@ -20,6 +20,7 @@
 class SamsungTVConfigurator extends IPSModule
 {
     private const DEVICE_MODULE_ID = '{CB543CA0-A203-6654-F8B5-3507A157CD68}';
+    private const GUID_SOCKET      = '{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}';
 
     // MDC-Kommandos
     private const CMD_STATUS  = 0x00;   // Power, Lautstärke, Stummschaltung, Quelle
@@ -561,6 +562,13 @@ class SamsungTVConfigurator extends IPSModule
         ];
 
         if ($instanceID === 0) {
+            // Der Client Socket muss mit in die Kette. RequireParent() im
+            // Gerätemodul greift nur bei Anlage über die UI – erzeugt ein
+            // Configurator die Instanz, bleibt ConnectionID sonst 0. Das sieht
+            // nicht wie ein Fehler aus: die Instanz steht auf Status 102 und
+            // zeigt die Anfangswerte ihrer Variablen, hat aber keine
+            // Verbindung. Symcon meldet dazu nur „Erstellungsprozess
+            // unvollständig, Gateway fehlt".
             $row['create'] = [
                 [
                     'moduleID'      => self::DEVICE_MODULE_ID,
@@ -568,6 +576,15 @@ class SamsungTVConfigurator extends IPSModule
                     'configuration' => [
                         'Host' => $ip,
                         'Port' => $port
+                    ]
+                ],
+                [
+                    'moduleID'      => self::GUID_SOCKET,
+                    'name'          => 'Samsung Display Socket (' . $ip . ')',
+                    'configuration' => [
+                        'Host' => $ip,
+                        'Port' => $port,
+                        'Open' => false
                     ]
                 ]
             ];

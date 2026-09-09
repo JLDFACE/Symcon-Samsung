@@ -172,9 +172,22 @@ class SamsungTV extends IPSModuleHelper
         $pingTimeoutMs = max(1, $this->ReadPropertyInteger('PingTimeoutMs'));
         $failThreshold = max(1, $this->ReadPropertyInteger('PingFailThreshold'));
         $pingTimeouts  = (int) $this->GetBuffer('pingTimeouts');
+        $port          = (int) IPS_GetProperty($connectionId, 'Port');
 
-        if ($host !== '') {
-            $pingTimeouts = Sys_Ping($host, $pingTimeoutMs) ? 0 : $pingTimeouts + 1;
+        // Läuft die Sitzung und kam vor kurzem eine Antwort, ist das Display
+        // nachweislich erreichbar. Dann NICHT zusätzlich anklopfen: die Geräte
+        // nehmen auf 1515 nur eine Verbindung an, ein zweiter Versuch würde
+        // abgewiesen und das Display fälschlich als offline melden.
+        $interval     = max(1000, $this->ReadPropertyInteger('QueryStatusInterval'));
+        $lastResponse = (float) $this->GetBuffer('lastResponse');
+        $frischeAntwort = $connectionOpen
+            && $lastResponse > 0
+            && (microtime(true) - $lastResponse) * 1000 < max(3 * $interval, 15000);
+
+        if ($frischeAntwort) {
+            $pingTimeouts = 0;
+        } elseif ($host !== '') {
+            $pingTimeouts = $this->ProbeHost($host, $port, $pingTimeoutMs) ? 0 : $pingTimeouts + 1;
         } else {
             $pingTimeouts = $failThreshold;
         }
@@ -188,6 +201,33 @@ class SamsungTV extends IPSModuleHelper
 
         $this->SetValue('OnlineStatus', !$offline);
         $this->SetBuffer('pingTimeouts', (string) $pingTimeouts);
+    }
+
+    /**
+     * Erreichbarkeitsprüfung per TCP-Verbindungsversuch auf den MDC-Port.
+     *
+     * Bewusst kein Sys_Ping: das braucht CAP_NET_RAW und liefert auf der
+     * Catan C1 grundsätzlich false – selbst für 127.0.0.1. Dort hat die
+     * Online-Erkennung deshalb jedes Display nach kurzer Zeit als offline
+     * gemeldet und damit jede Steuerung blockiert. Der Verbindungsversuch
+     * kommt ohne Sonderrechte aus und sagt zusätzlich aus, ob der Dienst
+     * überhaupt annimmt.
+     */
+    private function ProbeHost(string $host, int $port, int $timeoutMs): bool
+    {
+        if ($host === '' || $port < 1 || $port > 65535) {
+            return false;
+        }
+
+        $errno  = 0;
+        $errstr = '';
+        $fp = @fsockopen($host, $port, $errno, $errstr, max(0.2, $timeoutMs / 1000));
+        if ($fp === false) {
+            return false;
+        }
+        fclose($fp);
+
+        return true;
     }
 
     public function QueryDeviceStatus()
