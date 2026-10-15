@@ -21,8 +21,20 @@
               "minimum": 1,
               "maximum": 65535,
               "width": "140px"
+            },
+            {
+              "type": "NumberSpinner",
+              "name": "DisplayID",
+              "caption": "Display-ID (MDC)",
+              "minimum": 0,
+              "maximum": 254,
+              "width": "160px"
             }
           ]
+        },
+        {
+          "type": "Label",
+          "caption": "Display-ID nur ändern, wenn das Display im Menü eine andere ID hat (z. B. doppelseitige Stelen: Seite 1 und 2)."
         }
       ]
     },

@@ -36,6 +36,10 @@ class SamsungTV extends IPSModuleHelper
 
         $this->RegisterPropertyString('Host', '');
         $this->RegisterPropertyInteger('Port', 1515);
+        // MDC-Display-ID (Menü „ID-Einstellungen“). 0 ist Werkseinstellung; die beiden
+        // Seiten einer doppelseitigen OM-D-Stele melden sich z. B. als 1 und 2 und
+        // ignorieren Anfragen an ID 0 vollständig.
+        $this->RegisterPropertyInteger('DisplayID', 0);
 
         // Zwei Sekunden für beide Abfragen waren für ein Signage-Display sehr
         // dicht getaktet; die Voreinstellungen sind jetzt ruhiger.
@@ -471,8 +475,9 @@ class SamsungTV extends IPSModuleHelper
 
     private function BuildFrame(int $command, array $data): string
     {
-        $checksum = $command + count($data);
-        $frame    = sprintf('AA%02X00%02X', $command, count($data));
+        $id       = max(0, min(254, $this->ReadPropertyInteger('DisplayID')));
+        $checksum = $command + $id + count($data);
+        $frame    = sprintf('AA%02X%02X%02X', $command, $id, count($data));
 
         foreach ($data as $byte) {
             $checksum += $byte;
