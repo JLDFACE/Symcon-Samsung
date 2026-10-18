@@ -23,6 +23,11 @@ class SamsungTV extends IPSModuleHelper
     private const SUB_MAC = 0x81;
     private const ACK     = 0x41;
 
+    // Ab so vielen Fehlversuchen in Folge wird nur noch selten und ohne
+    // Meldung im Log neu verbunden (siehe RegisterFailure).
+    private const QUIET_AFTER_FAILURES = 3;
+    private const MAX_RETRY_DELAY_S    = 60;
+
     private const GUID_SEND    = '{79827379-F36E-4ADA-8A95-5F8D1DC92FA9}';
     private const GUID_RECEIVE = '{018EF6B5-AB94-40C6-AA53-46943E824ACF}';
     private const GUID_FORWARD = '{DD953407-11D6-4FE6-A863-C509D5C5F8C2}';
@@ -121,6 +126,9 @@ class SamsungTV extends IPSModuleHelper
         $this->SetBuffer('pending', json_encode([]));
         $this->SetBuffer('rx', '');
         $this->SetBuffer('lastResponse', '0');
+        $this->SetBuffer('lastRx', '0');
+        $this->SetBuffer('failures', '0');
+        $this->SetBuffer('retryAt', '0');
     }
 
     public function ApplyChanges()
@@ -144,6 +152,10 @@ class SamsungTV extends IPSModuleHelper
 
         $this->SetBuffer('rx', '');
         $this->SetBuffer('lastResponse', (string) microtime(true));
+        // Anlaufzeit: in den ersten Sekunden nicht schon per Probe anklopfen.
+        $this->SetBuffer('lastRx', (string) microtime(true));
+        $this->SetBuffer('failures', '0');
+        $this->SetBuffer('retryAt', '0');
 
         // Offene Sollwerte aus einer früheren Sitzung sind nach einem Neustart
         // wertlos – sie würden nur die Anzeige blockieren.
@@ -182,11 +194,15 @@ class SamsungTV extends IPSModuleHelper
         // nachweislich erreichbar. Dann NICHT zusätzlich anklopfen: die Geräte
         // nehmen auf 1515 nur eine Verbindung an, ein zweiter Versuch würde
         // abgewiesen und das Display fälschlich als offline melden.
-        $interval     = max(1000, $this->ReadPropertyInteger('QueryStatusInterval'));
-        $lastResponse = (float) $this->GetBuffer('lastResponse');
+        //
+        // Maßgeblich ist nur eine echt empfangene Antwort (lastRx), nicht die
+        // Karenz aus EnsureResponsiveConnection: die hielt ein totes Display
+        // sonst dauerhaft „online“, und der Socket wurde endlos neu aufgebaut.
+        $interval = max(1000, $this->ReadPropertyInteger('QueryStatusInterval'));
+        $lastRx   = (float) $this->GetBuffer('lastRx');
         $frischeAntwort = $connectionOpen
-            && $lastResponse > 0
-            && (microtime(true) - $lastResponse) * 1000 < max(3 * $interval, 15000);
+            && $lastRx > 0
+            && (microtime(true) - $lastRx) * 1000 < max(3 * $interval, 15000);
 
         if ($frischeAntwort) {
             $pingTimeouts = 0;
@@ -200,7 +216,13 @@ class SamsungTV extends IPSModuleHelper
 
         if ($offline && $connectionOpen) {
             IPS_SetProperty($connectionId, 'Open', false);
-            IPS_ApplyChanges($connectionId);
+            @IPS_ApplyChanges($connectionId);
+        }
+
+        // Wieder erreichbar: sofort verbinden, nicht erst die Wartezeit aus
+        // früheren Fehlversuchen absitzen.
+        if (!$offline && !$this->GetValue('OnlineStatus')) {
+            $this->SetBuffer('retryAt', '0');
         }
 
         $this->SetValue('OnlineStatus', !$offline);
@@ -305,17 +327,62 @@ class SamsungTV extends IPSModuleHelper
             return;
         }
 
-        $this->LogMessage(
-            'Seit ' . round($silentMs / 1000) . ' s keine Antwort – Verbindung wird neu aufgebaut.',
-            KL_MESSAGE
-        );
+        $this->RegisterFailure('Seit ' . round($silentMs / 1000) . ' s keine Antwort');
 
         IPS_SetProperty($connectionId, 'Open', false);
-        IPS_ApplyChanges($connectionId);
+        @IPS_ApplyChanges($connectionId);
 
         $this->SetBuffer('rx', '');
         // Karenz, damit nicht schon der nächste Durchgang wieder abbricht.
         $this->SetBuffer('lastResponse', (string) microtime(true));
+    }
+
+    /**
+     * Zählt einen gescheiterten Verbindungsversuch bzw. eine stumme Sitzung und
+     * legt fest, wann frühestens neu verbunden wird.
+     *
+     * Der erste Neuaufbau erfolgt sofort – eine hängende Sitzung ist danach
+     * meist wieder da. Antwortet das Display weiterhin nicht (falsche
+     * Display-ID, MDC am Gerät aus, Gerät weg), wachsen die Abstände bis
+     * MAX_RETRY_DELAY_S. Vorher wurde alle paar Sekunden neu aufgebaut; jedes
+     * Mal mit IPS_ApplyChanges am Socket, PHP-Warnung und Logeintrag.
+     */
+    private function RegisterFailure(string $reason): void
+    {
+        $failures = (int) $this->GetBuffer('failures') + 1;
+        $delay    = ($failures <= 1) ? 0 : min(self::MAX_RETRY_DELAY_S, 5 * (2 ** ($failures - 2)));
+
+        $this->SetBuffer('failures', (string) $failures);
+        $this->SetBuffer('retryAt', (string) (microtime(true) + $delay));
+
+        $text = $reason . ' – neuer Versuch ' . ($delay > 0 ? 'in ' . $delay . ' s' : 'sofort') . '.';
+        $this->SendDebug('Verbindung', $text . ' (Fehlversuch ' . $failures . ')', 0);
+
+        if ($failures === 1) {
+            $this->LogMessage($text, KL_MESSAGE);
+        } elseif ($failures === self::QUIET_AFTER_FAILURES) {
+            $this->LogMessage(
+                $reason . ' – Display antwortet weiterhin nicht. Weitere Versuche in wachsenden'
+                . ' Abständen bis ' . self::MAX_RETRY_DELAY_S . ' s, ohne weitere Meldung.',
+                KL_WARNING
+            );
+        }
+    }
+
+    /**
+     * Eine echte Antwort ist eingegangen: Fehlerzähler zurücksetzen.
+     */
+    private function RegisterResponse(): void
+    {
+        $now = (string) microtime(true);
+        $this->SetBuffer('lastResponse', $now);
+        $this->SetBuffer('lastRx', $now);
+
+        if ((int) $this->GetBuffer('failures') >= self::QUIET_AFTER_FAILURES) {
+            $this->LogMessage('Display antwortet wieder.', KL_MESSAGE);
+        }
+        $this->SetBuffer('failures', '0');
+        $this->SetBuffer('retryAt', '0');
     }
 
     public function SetInput(int $input): bool
@@ -375,7 +442,12 @@ class SamsungTV extends IPSModuleHelper
 
         if (($state >= 200 || !$this->GetValue('OnlineStatus')) && $connectionOpen) {
             IPS_SetProperty($connectionId, 'Open', false);
-            IPS_ApplyChanges($connectionId);
+            @IPS_ApplyChanges($connectionId);
+            if ($state >= 200) {
+                $this->RegisterFailure('Verbindung zu ' . IPS_GetProperty($connectionId, 'Host') . ' abgebrochen');
+            }
+            $connectionOpen = false;
+            $state          = (int) IPS_GetInstance($connectionId)['InstanceStatus'];
         }
 
         if (!$this->GetValue('OnlineStatus')) {
@@ -383,8 +455,15 @@ class SamsungTV extends IPSModuleHelper
         }
 
         if ($state === 104 && !$connectionOpen) {
+            // Nach Fehlversuchen erst wieder, wenn die Wartezeit um ist.
+            if (microtime(true) < (float) $this->GetBuffer('retryAt')) {
+                return false;
+            }
+
             IPS_SetProperty($connectionId, 'Open', true);
-            IPS_ApplyChanges($connectionId);
+            // Ohne @ landet jedes „Connection refused“/„No route to host“ als
+            // PHP-Warnung im Log; der Fehlschlag wird unten ohnehin erkannt.
+            @IPS_ApplyChanges($connectionId);
 
             // Der Verbindungsaufbau läuft asynchron. Ohne dieses kurze Warten
             // ginge das erste Kommando nach dem Öffnen still verloren – genau
@@ -397,8 +476,17 @@ class SamsungTV extends IPSModuleHelper
             }
 
             if ((int) IPS_GetInstance($connectionId)['InstanceStatus'] !== 102) {
+                // Gleich wieder schließen, statt den Socket im Fehlerzustand
+                // stehen zu lassen und im nächsten Durchgang erst aufzuräumen.
+                IPS_SetProperty($connectionId, 'Open', false);
+                @IPS_ApplyChanges($connectionId);
+                $this->RegisterFailure('Verbindung zu ' . IPS_GetProperty($connectionId, 'Host') . ' fehlgeschlagen');
                 return false;
             }
+
+            // Die Karenz für EnsureResponsiveConnection beginnt mit dem Öffnen,
+            // sonst bräche der nächste Durchgang die frische Sitzung sofort ab.
+            $this->SetBuffer('lastResponse', (string) microtime(true));
         } elseif ($state !== 102) {
             return false;
         }
@@ -435,6 +523,9 @@ class SamsungTV extends IPSModuleHelper
             $this->LogMessage('„' . $Ident . '" nicht gesetzt: Gerät offline.', KL_MESSAGE);
             return false;
         }
+
+        // Bedienung wartet nicht auf die Wartezeit nach Fehlversuchen.
+        $this->SetBuffer('retryAt', '0');
 
         switch ($Ident) {
             case 'PowerStatus':
@@ -497,7 +588,7 @@ class SamsungTV extends IPSModuleHelper
     private function HandleSocketInput(string $incoming): void
     {
         if ($incoming !== '') {
-            $this->SetBuffer('lastResponse', (string) microtime(true));
+            $this->RegisterResponse();
         }
 
         $buffer = $this->GetBuffer('rx') . $incoming;
